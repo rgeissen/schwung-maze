@@ -315,6 +315,11 @@ typedef struct {
     float sCutoff, sReso, sFilterMode, sFiltDrive; /* v1.3.0 */
 
     char  err[96];
+
+    /* Modulation, live (read by get_param("live_mod")): EG1's level at the
+     * last block's start, the one the block's pitch EGs and FM depth used
+     * (render_block's eg1b); the per-sample EG1 is eg1.level itself */
+    float live_eg1b;
 } maze_t;
 
 static const void* g_host = NULL;
@@ -612,6 +617,29 @@ static int get_param(void* instance, const char* key, char* buf, int buf_len){
 
     if (!strcmp(key,"state")) return build_state(v, buf, buf_len);
 
+    /* Modulation, live: where the sound has its EG-moved controls now, in
+     * the knobs' units, from render_block's own expressions (the analog
+     * drift left out): cutoff 0..100 (smoothed knob, key track and EG1; the
+     * knob law 20 Hz * 1000^k inverted, octaves / log2(1000)), fold_drive
+     * 0..100 (knob, EG1, key), fm_depth 0..100 (knob, EG1), vco_tune in
+     * semitones (knob, VCO EG1) and mod_freq in Hz (knob, key track, mod
+     * EG1), each clamped to its knob's range; {} once EG2 (the amp) has
+     * decayed below -80 dB */
+    if (!strcmp(key,"live_mod")){
+        if (v->eg2.level < 0.0001f) return snprintf(buf, buf_len, "{}");
+        float e1 = v->eg1.level, eg1b = v->live_eg1b;
+        float cut = clampf(v->sCutoff, 0.0f, 1.0f)
+                  + (v->cutoffKey * (v->note - 60.0f) / 12.0f + v->cutoffEg1 * e1 * EG_CUT_OCT) / 9.9657843f;
+        float fold = v->sFoldDrive + v->foldEg1 * e1 + v->foldKey * ((v->note - 60.0f) / 24.0f);
+        float fm = v->sFmDepth + v->fmEg1 * eg1b;
+        float tune = v->vcoTune + v->vcoEg1 * eg1b * EG_PITCH_SEMIS;
+        float modf = v->modFreq * powf(2.0f, (v->modKey * (v->note - 60.0f) + v->modEg1 * eg1b * EG_PITCH_SEMIS) / 12.0f);
+        return snprintf(buf, buf_len,
+            "{\"cutoff\":%.2f,\"fold_drive\":%.2f,\"fm_depth\":%.2f,\"vco_tune\":%.3f,\"mod_freq\":%.3f}",
+            clampf(cut, 0.0f, 1.0f) * 100.0f, clampf(fold, 0.0f, 1.0f) * 100.0f, clampf(fm, 0.0f, 1.0f) * 100.0f,
+            clampf(tune, -24.0f, 24.0f), clampf(modf, 0.2f, 1300.0f));
+    }
+
     /* v0.3.4 randomise page reads */
     if (!strcmp(key,"rnd_voice"))      return snprintf(buf, buf_len, "%d", v->rndVoice);
     if (!strcmp(key,"rnd_wavefolder")) return snprintf(buf, buf_len, "%d", v->rndWavefolder);
@@ -771,6 +799,7 @@ static void render_block(void* instance, int16_t* out_lr, int frames){
     v->sFiltDrive= smooth1(v->sFiltDrive,v->filtDrive,sc);
 
     float eg1b = v->eg1.level;   /* block-start EG1: VCO/Mod pitch EG only (unchanged) */
+    v->live_eg1b = eg1b;
 
     float vcoBaseMidi = 69.0f + v->vcoKey * (v->note - 69.0f);
     float vcoSemis = v->vcoTune + v->vcoEg1 * eg1b * EG_PITCH_SEMIS;
